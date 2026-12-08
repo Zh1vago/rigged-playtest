@@ -290,6 +290,40 @@ jobs:
           test -s site/v154/index.pck.gz && test -s site/v154/index.wasm.gz
           cp "$RUNNER_TEMP/rigged154/index.html" site/index.html
           grep -Fq 'v154' site/index.html
+          cat release157/rigged157-part-*.bin > "$RUNNER_TEMP/rigged157.zip"
+          printf '%s  %s\n' 'ff9a796fe96f89df68edbc9f4299b857e586d3460ca74d877651c6d0122f3b90' "$RUNNER_TEMP/rigged157.zip" | sha256sum --check
+          mkdir "$RUNNER_TEMP/rigged157"
+          unzip -q "$RUNNER_TEMP/rigged157.zip" -d "$RUNNER_TEMP/rigged157"
+          cp -a site/v154 site/v157
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          pack = Path(os.environ["RUNNER_TEMP"]) / "rigged157"
+          digest = lambda b: hashlib.sha256(b).hexdigest()
+          for kind, filename in (("main", "index.pck"), ("more", "more.pck")):
+              plan = json.loads((pack / (kind + ".json")).read_text())
+              target = Path("site/v157") / filename
+              base = target.read_bytes()
+              data = (pack / (kind + ".bin")).read_bytes()
+              assert (digest(base), digest(data)) == (plan["before"], plan["literal"])
+              sources = {"base": base, "data": data}
+              result = bytearray()
+              for source_kind, offset, length in plan["operations"]:
+                  source = sources[source_kind]
+                  assert offset >= 0 and length > 0 and offset + length <= len(source)
+                  result.extend(memoryview(source)[offset:offset+length])
+              assert len(result) == plan["length"] and digest(result) == plan["after"]
+              target.write_bytes(result)
+          PY
+          cp "$RUNNER_TEMP/rigged157/release.html" site/v157/index.html
+          grep -Fq '0.1.56 (157)' site/v157/index.html
+          printf '%s  %s\n' '41c748c51850d57b74aa5907aca88c7b8ac349a4774ab2700da7956fd2682807' site/v157/index.pck | sha256sum --check
+          printf '%s  %s\n' '8a25473007cca2e4b1208c342d2d6173e91651ce890fc157689c805c02b9f128' site/v157/more.pck | sha256sum --check
+          gzip -dc site/v157/index.wasm.gz | sha256sum | grep -Fq 'fc74679e3b97f76878947fcd4fbe1268cbfa6188182a2e33bbc3f5dc9bfa57d0'
+          gzip -n -8 -c site/v157/index.pck > site/v157/index.pck.gz
+          test -s site/v157/index.pck.gz && test -s site/v157/index.wasm.gz
+          cp "$RUNNER_TEMP/rigged157/index.html" site/index.html
+          grep -Fq 'v157' site/index.html
           touch site/.nojekyll
       - uses: actions/upload-pages-artifact@v3
         with:
