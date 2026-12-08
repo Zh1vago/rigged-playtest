@@ -36,6 +36,32 @@ jobs:
           test -s site/index.html && test -s site/v142/index.html && test -s site/v142/index.wasm && test -s site/v142/index.pck
           grep -q '0.1.41 (142)' site/v142/index.html
           gzip -n -9 -c site/v142/index.wasm > site/v142/index.wasm.gz
+          cat cardfix/rigged143-part-*.bin > "$RUNNER_TEMP/rigged143.zip"
+          printf '%s  %s\n' '1c08493da623b5c84a6fe047a089679dc84876f194f8728a3167ced8a5f2a90f' "$RUNNER_TEMP/rigged143.zip" | sha256sum --check
+          mkdir "$RUNNER_TEMP/rigged143"
+          unzip -q "$RUNNER_TEMP/rigged143.zip" -d "$RUNNER_TEMP/rigged143"
+          cp -a site/v142 site/v143
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          pack = Path(os.environ["RUNNER_TEMP"]) / "rigged143"
+          plan = json.loads((pack / "plan.json").read_text())
+          base = Path("site/v142/index.pck").read_bytes()
+          data = (pack / "data.bin").read_bytes()
+          digest = lambda b: hashlib.sha256(b).hexdigest()
+          assert (digest(base), digest(data)) == (plan["before"], plan["literal"])
+          inputs = {"base": base, "data": data}
+          result = bytearray()
+          for kind, offset, length in plan["operations"]:
+              source = inputs[kind]
+              assert offset >= 0 and length > 0 and offset + length <= len(source)
+              result.extend(memoryview(source)[offset:offset+length])
+          assert len(result) == plan["length"] and digest(result) == plan["after"]
+          Path("site/v143/index.pck").write_bytes(result)
+          PY
+          cp "$RUNNER_TEMP/rigged143/index.html" site/index.html
+          cp "$RUNNER_TEMP/rigged143/release.html" site/v143/index.html
+          grep -q '0.1.42 (143)' site/v143/index.html
           touch site/.nojekyll
       - uses: actions/upload-pages-artifact@v3
         with:
