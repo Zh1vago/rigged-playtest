@@ -88,6 +88,109 @@ jobs:
           cp "$RUNNER_TEMP/rigged144/index.html" site/index.html
           cp "$RUNNER_TEMP/rigged144/release.html" site/v144/index.html
           grep -q '0.1.43 (144)' site/v144/index.html
+          cat startup/rigged145-part-*.bin > "$RUNNER_TEMP/rigged145.zip"
+          printf '%s  %s\n' '6db45c4aa86c67f9e00e3396ab2fd216493be6901aa6ea7a486c2ec38abd5ea1' "$RUNNER_TEMP/rigged145.zip" | sha256sum --check
+          mkdir "$RUNNER_TEMP/rigged145"
+          unzip -q "$RUNNER_TEMP/rigged145.zip" -d "$RUNNER_TEMP/rigged145"
+          cp -a site/v144 site/v145
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          pack = Path(os.environ["RUNNER_TEMP"]) / "rigged145"
+          plan = json.loads((pack / "plan.json").read_text())
+          base = Path("site/v144/index.pck").read_bytes()
+          data = (pack / "data.bin").read_bytes()
+          digest = lambda b: hashlib.sha256(b).hexdigest()
+          assert (digest(base), digest(data)) == (plan["before"], plan["literal"])
+          inputs = {"base": base, "data": data}
+          result = bytearray()
+          for kind, offset, length in plan["operations"]:
+              source = inputs[kind]
+              assert offset >= 0 and length > 0 and offset + length <= len(source)
+              result.extend(memoryview(source)[offset:offset+length])
+          assert len(result) == plan["length"] and digest(result) == plan["after"]
+          Path("site/v145/index.pck").write_bytes(result)
+          PY
+          cp "$RUNNER_TEMP/rigged145/index.html" site/index.html
+          cp "$RUNNER_TEMP/rigged145/release.html" site/v145/index.html
+          grep -q '0.1.44 (145)' site/v145/index.html
+          node --input-type=module - site/v145/index.pck <<'RIGGED_SPLIT'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import { gzipSync } from 'node:zlib';
+          import { createHash } from 'node:crypto';
+          import assert from 'node:assert/strict';
+          
+          // Only transfer the pack needed for initial play. Both archives preserve the exported resource bytes and digests.
+          const file = process.argv[2];
+          const original = fs.readFileSync(file);
+          const U64 = (buf, off) => Number(buf.readBigUInt64LE(off));
+          assert(original.toString('ascii', 0, 4) === 'GDPC' && original.readUInt32LE(4) === 4 && original.readUInt32LE(20) === 2);
+          const base = U64(original, 24), dir = U64(original, 32);
+          let pos = dir + 4;
+          const early = [], late = [];
+          const bosses = new Set(['dealer','creditor','puppeteer','house','dealer_room','creditor_room','puppeteer_room','house_room']);
+          const playNow = new Set(['menu','map','table','game_over']);
+          function deferred(name) {
+            const boss = name.match(/^\.godot\/imported\/(\w+)\.glb-[0-9a-f]+\.scn$/)
+              || name.match(/^assets\/bosses\/(\w+)\.glb\.import$/);
+            if (boss && bosses.has(boss[1])) return true;
+            const track = name.match(/^(?:\.godot\/imported\/|assets\/audio\/noir\/)(\w+)\.ogg(?:-[0-9a-f]+\.oggvorbisstr|\.import)$/);
+            return !!(track && !playNow.has(track[1]) && !track[1].startsWith('air_') && !track[1].endsWith('_far'));
+          }
+          for (let i=0, count=original.readUInt32LE(dir); i<count; i++) {
+            const size = original.readUInt32LE(pos);
+            assert(size > 0 && size <= 4096);
+            const name = original.subarray(pos + 4, pos + 4 + size);
+            pos += size + 4;
+            const offset = U64(original,pos), len = U64(original,pos+8);
+            assert(base + offset + len <= dir);
+            const meta = original.subarray(pos+16,pos+36);
+            const data = original.subarray(base + offset,base + offset + len);
+            const md5 = createHash('md5').update(data).digest();
+            assert(meta.subarray(0,16).equals(md5) || (!len && !meta.subarray(0,16).some(x=>x)));
+            (deferred(name.toString('utf8').replace(/\0+$/,'')) ? late : early).push([name,data,meta]);
+            pos += 36;
+          }
+          assert(pos === original.length && late.length >= 48);
+          function pack(selected) {
+            const head = Buffer.from(original.subarray(0,base));
+            const content = [head];
+            const count = Buffer.alloc(4);
+            count.writeUInt32LE(selected.length);
+            const directory = [count];
+            let at = base;
+            for (const [file,data,meta] of selected) {
+              const n = Buffer.alloc(4), range = Buffer.alloc(16);
+              n.writeUInt32LE(file.length);
+              range.writeBigUInt64LE(BigInt(at-base),0);
+              range.writeBigUInt64LE(BigInt(data.length),8);
+              directory.push(n,file,range,meta);
+              content.push(data);
+              at += data.length;
+              const padding = (16 - at % 16) % 16;
+              content.push(Buffer.alloc(padding));
+              at += padding;
+            }
+            head.writeBigUInt64LE(BigInt(at),32);
+            return Buffer.concat([...content,...directory]);
+          }
+          const compact = pack(early), more = pack(late), gz = gzipSync(compact, {level:8,mtime:0});
+          assert(compact.length + 10000000 < original.length && more.length < 32*1024*1024);
+          assert(gz.length < compact.length);
+          const shell = path.join(path.dirname(file),'index.html');
+          const html = fs.readFileSync(shell,'utf8');
+          const needle = '"index.pck":' + original.length;
+          assert(html.split(needle).length === 2);
+          fs.writeFileSync(shell, html.replace(needle,'"index.pck":'+compact.length));
+          fs.writeFileSync(file, compact);
+          fs.writeFileSync(file+'.gz', gz);
+          fs.writeFileSync(path.join(path.dirname(file),'more.pck'),more);
+          const sha = data => createHash('sha256').update(data).digest('hex');
+          console.log(JSON.stringify({initial:compact.length,compressed:gz.length,original:original.length,deferred:more.length,startingSha:sha(compact),lateSha:sha(more)}));
+          RIGGED_SPLIT
+          printf '%s  %s\n' '496040657b886aba938fb125876ceb3ac8c119aa2d5dd6c6ce577cf2a843d528' site/v145/index.pck | sha256sum --check
+          printf '%s  %s\n' 'b35c170ff5201c5ab8488fb8d12540693c998f83334566341631fdbf822ece93' site/v145/more.pck | sha256sum --check
           touch site/.nojekyll
       - uses: actions/upload-pages-artifact@v3
         with:
