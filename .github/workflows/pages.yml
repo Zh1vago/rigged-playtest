@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.retry_deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -224,6 +224,39 @@ jobs:
           test -s site/v149/index.pck.gz && test -s site/v149/index.wasm.gz
           cp "$RUNNER_TEMP/rigged149/index.html" site/index.html
           grep -Fq 'v149' site/index.html
+          cat unified/rigged150-part-*.bin > "$RUNNER_TEMP/rigged150.zip"
+          printf '%s  %s\n' '6bd73eefad40a4809674ab5c079fe7efffdfca22598536fd4fdf83476f28d0c7' "$RUNNER_TEMP/rigged150.zip" | sha256sum --check
+          mkdir "$RUNNER_TEMP/rigged150"
+          unzip -q "$RUNNER_TEMP/rigged150.zip" -d "$RUNNER_TEMP/rigged150"
+          mv site/v149 site/v150
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          pack = Path(os.environ["RUNNER_TEMP"]) / "rigged150"
+          digest = lambda b: hashlib.sha256(b).hexdigest()
+          for kind, filename in (("main", "index.pck"), ("more", "more.pck")):
+              plan = json.loads((pack / (kind + ".json")).read_text())
+              target = Path("site/v150") / filename
+              base = target.read_bytes()
+              data = (pack / (kind + ".bin")).read_bytes()
+              assert (digest(base), digest(data)) == (plan["before"], plan["literal"])
+              sources = {"base": base, "data": data}
+              result = bytearray()
+              for source_kind, offset, length in plan["operations"]:
+                  source = sources[source_kind]
+                  assert offset >= 0 and length > 0 and offset + length <= len(source)
+                  result.extend(memoryview(source)[offset:offset+length])
+              assert len(result) == plan["length"] and digest(result) == plan["after"]
+              target.write_bytes(result)
+          PY
+          cp "$RUNNER_TEMP/rigged150/release.html" site/v150/index.html
+          grep -Fq '0.1.49 (150)' site/v150/index.html
+          printf '%s  %s\n' '242b94b044eb3043d9d56ffa1b550edff07dc37812ad7f6f8a8704dc117c59e7' site/v150/index.pck | sha256sum --check
+          printf '%s  %s\n' 'b35c170ff5201c5ab8488fb8d12540693c998f83334566341631fdbf822ece93' site/v150/more.pck | sha256sum --check
+          gzip -n -8 -c site/v150/index.pck > site/v150/index.pck.gz
+          test -s site/v150/index.pck.gz && test -s site/v150/index.wasm.gz
+          cp "$RUNNER_TEMP/rigged150/index.html" site/index.html
+          grep -Fq 'v150' site/index.html
           touch site/.nojekyll
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -238,6 +271,7 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages" --jq .total_count || true)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then
               echo "Pages artifact visible to the deployment API"
+              sleep 24
               exit 0
             fi
             sleep 7
@@ -246,3 +280,10 @@ jobs:
           exit 1
       - uses: actions/deploy-pages@v4
         id: deployment
+        continue-on-error: true
+      - name: Allow artifact indexing to settle before retry
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 18
+      - uses: actions/deploy-pages@v4
+        id: retry_deployment
+        if: steps.deployment.outcome == 'failure'
