@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 concurrency:
@@ -195,5 +196,21 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
+      - name: Wait for Pages artifact registration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in {1..18}; do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages" --jq .total_count || true)
+            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then
+              echo "Pages artifact visible to the deployment API"
+              exit 0
+            fi
+            sleep 7
+          done
+          echo "Pages artifact registration did not finish" >&2
+          exit 1
       - uses: actions/deploy-pages@v4
         id: deployment
